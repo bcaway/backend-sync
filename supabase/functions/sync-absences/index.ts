@@ -509,37 +509,17 @@ Deno.serve(async (req) => {
 
 async function reconcileAbsenceBoard(
   today: string,
-  confirmedTeachers: Set<string>,
+  _confirmedTeachers?: Set<string>,
 ): Promise<void> {
   try {
-    // 1. Expire outdated active posts
-    await supabase
+    // Delete any board posts whose target date has arrived (today or earlier)
+    const { error } = await supabase
       .from("absence_board_posts")
-      .update({ status: "expired", updated_at: new Date().toISOString() })
-      .lt("target_date", today)
-      .eq("status", "active");
+      .delete()
+      .lte("target_date", today);
 
-    // 2. Mark confirmed posts for today
-    if (confirmedTeachers.size > 0) {
-      const { data: todayPosts, error: fetchErr } = await supabase
-        .from("absence_board_posts")
-        .select("id, teacher_name")
-        .eq("target_date", today)
-        .eq("status", "active");
-
-      if (!fetchErr && todayPosts && todayPosts.length > 0) {
-        for (const post of todayPosts) {
-          if (confirmedTeachers.has(post.teacher_name.trim().toLowerCase())) {
-            await supabase
-              .from("absence_board_posts")
-              .update({
-                status: "official_confirmed",
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", post.id);
-          }
-        }
-      }
+    if (error) {
+      console.warn("Absence board cleanup warning:", error.message);
     }
   } catch (err) {
     console.warn("Absence board reconciliation warning:", err);

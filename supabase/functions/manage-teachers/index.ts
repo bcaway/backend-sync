@@ -3,11 +3,21 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2";
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const SUPABASE_SERVICE_ROLE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const SYNC_SECRET = Deno.env.get("SYNC_SECRET") || "";
+const ADMIN_API_KEY = Deno.env.get("ADMIN_API_KEY") || "";
+const NOTIFICATION_BACKEND_URL =
+  Deno.env.get("NOTIFICATION_BACKEND_URL") ||
+  "https://bcaway-notifications.tjaynj.workers.dev";
 
 const supabase = createClient(
   SUPABASE_URL,
   SUPABASE_SERVICE_ROLE_KEY,
 );
+
+const corsHeaders: Record<string, string> = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
+  "Access-Control-Allow-Headers": "authorization, x-client-info, apikey, content-type, x-admin-key",
+};
 
 function secureCompare(a: string, b: string): boolean {
   if (typeof a !== "string" || typeof b !== "string") return false;
@@ -27,8 +37,58 @@ function jsonResponse(
     status,
     headers: {
       "Content-Type": "application/json",
+      ...corsHeaders,
     },
   });
+}
+
+async function verifyAdminRequest(req: Request): Promise<boolean> {
+  const headerAdminKey = req.headers.get("x-admin-key")?.trim() || "";
+  const authorization = req.headers.get("Authorization") || "";
+  const bearerToken = authorization.replace(/^Bearer\s+/i, "").trim();
+
+  // Prefer explicit x-admin-key header (allows Authorization to carry Supabase anon JWT through gateway)
+  const candidate = headerAdminKey || bearerToken;
+  if (!candidate) return false;
+
+  const cleanCandidate = candidate.replace(/[\s\r\n\t]+/g, "");
+  const cleanAdminSecret = ADMIN_API_KEY.replace(/[\s\r\n\t]+/g, "");
+  const cleanSyncSecret = SYNC_SECRET.replace(/[\s\r\n\t]+/g, "");
+  const unquotedSyncSecret = cleanSyncSecret.replace(/^["']+|["']+$/g, "");
+  const cleanServiceRole = (SUPABASE_SERVICE_ROLE_KEY || "").replace(/[\s\r\n\t]+/g, "");
+
+  if (
+    (cleanServiceRole && secureCompare(cleanCandidate, cleanServiceRole)) ||
+    (cleanAdminSecret && secureCompare(cleanCandidate, cleanAdminSecret)) ||
+    (cleanSyncSecret && secureCompare(cleanCandidate, cleanSyncSecret)) ||
+    (unquotedSyncSecret && secureCompare(cleanCandidate, unquotedSyncSecret))
+  ) {
+    return true;
+  }
+
+  // Fallback: verify ADMIN_API_KEY directly against the notifications worker
+  try {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 5000);
+    const workerUrl = `${NOTIFICATION_BACKEND_URL.replace(/\/+$/, "")}/admin/stats`;
+    const resp = await fetch(workerUrl, {
+      method: "GET",
+      headers: {
+        Authorization: `Bearer ${candidate}`,
+        "Content-Type": "application/json",
+      },
+      signal: controller.signal,
+    });
+    clearTimeout(timeoutId);
+    if (resp.ok) {
+      const json = await resp.json().catch(() => null) as { valid?: boolean } | null;
+      return Boolean(json?.valid);
+    }
+  } catch (err) {
+    console.warn("Worker admin key verification fallback failed:", err);
+  }
+
+  return false;
 }
 
 type ManagePayload =
@@ -40,30 +100,19 @@ type ManagePayload =
   | { action: "delete_teacher"; teacherId: string };
 
 Deno.serve(async (req) => {
+  if (req.method === "OPTIONS") {
+    return new Response(null, { status: 204, headers: corsHeaders });
+  }
+
   try {
     if (req.method !== "POST" && req.method !== "GET") {
       return jsonResponse({ error: "Method not allowed" }, 405);
     }
 
-    const authorization = req.headers.get("Authorization");
-    const token = authorization
-      ? authorization.replace(/^Bearer\s+/i, "").replace(/[\s\r\n\t]+/g, "")
-      : "";
-    const rawSecret = SYNC_SECRET.replace(/[\s\r\n\t]+/g, "");
-    const unquotedSecret = rawSecret.replace(/^["']+|["']+$/g, "").replace(/[\s\r\n\t]+/g, "");
-    const serviceRoleKey = (SUPABASE_SERVICE_ROLE_KEY || "").replace(/[\s\r\n\t]+/g, "");
-
-    const isAuthorized = Boolean(
-      token && (
-        (serviceRoleKey && secureCompare(token, serviceRoleKey)) ||
-        (rawSecret && secureCompare(token, rawSecret)) ||
-        (unquotedSecret && secureCompare(token, unquotedSecret))
-      )
-    );
-
+    const isAuthorized = await verifyAdminRequest(req);
     if (!isAuthorized) {
       console.error("Unauthorized request to manage-teachers");
-      return jsonResponse({ error: "Unauthorized" }, 401);
+      return jsonResponse({ error: "Unauthorized: Invalid admin key" }, 401);
     }
 
     if (req.method === "GET") {
