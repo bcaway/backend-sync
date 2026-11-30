@@ -1,0 +1,10 @@
+project_id = "blbrivnnelwgbthflmio"
+
+[functions.sync-absences]
+verify_jwt = false
+
+[functions.manage-teachers]
+verify_jwt = false
+
+[functions.admin-board]
+verify_jwt = false
