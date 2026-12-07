@@ -87,7 +87,7 @@ def log(msg: str, level: str = "INFO") -> None:
 def normalize_periods(raw_value: Optional[str]) -> str:
     """
     Normalizes period descriptions into the BCAway canonical format:
-    - 'all' / 'all day' -> 'igs, 1, 2, 3, 4, 5, 6, 7, 8, 9'
+    - 'all' / 'all day' / 'full day' -> 'igs, 1, 2, 3, 4, 5, 6, 7, 8, 9'
     - Ranges ('1-3') -> expanded to '1, 2, 3'
     - Standalone numbers ('5') -> '5'
     - 'igs' -> 'igs'
@@ -107,8 +107,10 @@ def normalize_periods(raw_value: Optional[str]) -> str:
     if not text:
         return ""
 
-    # Rule 1: 'All' / 'All day'
+    # Rule 1: 'All' / 'All day' / 'Full'
     if re.search(r"\ball\b", text, flags=re.IGNORECASE):
+        return ", ".join(ALL_PERIODS)
+    if re.search(r"\bfull\b", text, flags=re.IGNORECASE):
         return ", ".join(ALL_PERIODS)
 
     # Pre-normalize common connectors and words
